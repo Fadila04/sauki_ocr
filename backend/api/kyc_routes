@@ -1,0 +1,70 @@
+from fastapi import APIRouter, UploadFile, File, Form
+import shutil
+import uuid
+import json
+
+from services.ocr.ocr_services import extract_text
+from services.ocr.ocr_parser import parse_passport_text
+from services.biometric.face_match import compare_faces
+from services.decision.kyc_decision import make_kyc_decision
+from services.storage_service import (
+    save_ocr_result,
+    save_biometric_result,
+    log_kyc_action
+)
+
+router = APIRouter()
+
+UPLOAD_DIR = "uploads/"
+
+@router.post("/verify")
+async def verify_identity(
+    document: UploadFile = File(...),
+    selfie: UploadFile = File(...),
+    document_type: str = Form(...)
+):
+    #  Sauvegarde fichiers
+    doc_path = f"{UPLOAD_DIR}{uuid.uuid4()}_{document.filename}"
+    selfie_path = f"{UPLOAD_DIR}{uuid.uuid4()}_{selfie.filename}"
+
+    with open(doc_path, "wb") as buffer:
+        shutil.copyfileobj(document.file, buffer)
+
+    with open(selfie_path, "wb") as buffer:
+        shutil.copyfileobj(selfie.file, buffer)
+
+    #  OCR
+    raw_text = extract_text(doc_path)
+    parsed_data = parse_passport_text(raw_text)
+
+    save_ocr_result(
+        document_id=1,  # provisoire
+        raw_text=" ".join(raw_text),
+        parsed_data=parsed_data
+    )
+
+    #  Biométrie
+    biometric_result = compare_faces(
+        selfie_path=selfie_path,
+        document_path=doc_path
+    )
+
+    save_biometric_result(
+        document_id=1,
+        score=biometric_result.get("score"),
+        match=biometric_result.get("match")
+    )
+
+    #  Décision KYC
+    decision = make_kyc_decision(parsed_data, biometric_result)
+
+    log_kyc_action(
+        document_id=1,
+        action=f"KYC_DECISION_{decision['status']}"
+    )
+
+    # Réponse API
+    return {
+        "status": decision["status"],
+        "reasons": decision["reasons"]
+    }
